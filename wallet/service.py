@@ -3,7 +3,9 @@
 All amounts are integers in paise.
 """
 
+import json
 import sqlite3
+from collections.abc import Callable
 
 from wallet.db import transaction
 
@@ -31,6 +33,13 @@ class SameAccount(WalletError):
 
     def __init__(self):
         super().__init__("Cannot transfer to the same account")
+
+
+class IdempotencyKeyReused(WalletError):
+    code = "idempotency_key_reused"
+
+    def __init__(self):
+        super().__init__("This Idempotency-Key was already used for a different request")
 
 
 def create_account(conn: sqlite3.Connection) -> dict:
@@ -103,3 +112,37 @@ def transfer(conn: sqlite3.Connection, from_id: int, to_id: int, amount: int) ->
             "from_balance": _balance(conn, from_id),
             "to_balance": _balance(conn, to_id),
         }
+
+
+def run_idempotent(
+    conn: sqlite3.Connection,
+    key: str,
+    request_hash: str,
+    status_code: int,
+    operation: Callable[[], dict],
+) -> tuple[int, dict]:
+    """Run operation() at most once per key and return (status_code, body).
+
+    The key lookup, the operation and the key insert share ONE transaction:
+    money never moves without the key being saved, and two requests with the
+    same key cannot both run. Only successful results are saved. If operation()
+    raises, everything rolls back and the client may retry with the same key.
+    """
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT request_hash, status_code, response_body"
+            " FROM idempotency_keys WHERE key = ?",
+            (key,),
+        ).fetchone()
+        if row is not None:
+            if row[0] != request_hash:
+                raise IdempotencyKeyReused()
+            return row[1], json.loads(row[2])  # replay, change nothing
+
+        body = operation()  # joins this transaction
+        conn.execute(
+            "INSERT INTO idempotency_keys (key, request_hash, status_code, response_body)"
+            " VALUES (?, ?, ?, ?)",
+            (key, request_hash, status_code, json.dumps(body)),
+        )
+        return status_code, body
