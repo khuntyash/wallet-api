@@ -59,12 +59,28 @@ def test_key_reused_for_a_different_request_is_rejected(client):
     different_endpoint = client.post(
         f"/accounts/{a}/deposits", json={"amount": 100}, headers=headers
     )
+    client.post(f"/accounts/{a}/deposits", json={"amount": 100}, headers={"Idempotency-Key": "d"})
+    different_account = client.post(
+        f"/accounts/{b}/deposits", json={"amount": 100}, headers={"Idempotency-Key": "d"}
+    )
 
-    for r in (different_amount, different_endpoint):
+    for r in (different_amount, different_endpoint, different_account):
         assert r.status_code == 422
         assert r.json()["detail"]["code"] == "idempotency_key_reused"
-    assert balance(client, a) == 900
+    assert balance(client, a) == 1000
     assert balance(client, b) == 100
+
+
+def test_key_length_is_checked(client):
+    a = new_account(client)
+    url = f"/accounts/{a}/deposits"
+
+    too_long = client.post(url, json={"amount": 5}, headers={"Idempotency-Key": "k" * 101})
+    longest = client.post(url, json={"amount": 5}, headers={"Idempotency-Key": "k" * 100})
+
+    assert too_long.status_code == 422
+    assert longest.status_code == 201
+    assert balance(client, a) == 5
 
 
 def test_refused_request_is_not_stored_so_the_key_can_be_retried(client):

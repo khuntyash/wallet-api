@@ -21,6 +21,9 @@ def test_deposit(client):
     assert r.status_code == 201
     assert r.json() == {"account_id": a, "balance": 5000}
 
+    r = client.post(f"/accounts/{a}/deposits", json={"amount": 250})
+    assert r.json() == {"account_id": a, "balance": 5250}
+
 
 def test_transfer_succeeds(client):
     a = new_account(client, 10_000)
@@ -32,9 +35,14 @@ def test_transfer_succeeds(client):
 
     assert r.status_code == 201
     body = r.json()
-    assert body["from_balance"] == 7500
-    assert body["to_balance"] == 2500
-    assert body["amount"] == 2500
+    assert body == {
+        "transfer_id": body["transfer_id"],
+        "from_account_id": a,
+        "to_account_id": b,
+        "amount": 2500,
+        "from_balance": 7500,
+        "to_balance": 2500,
+    }
     assert isinstance(body["transfer_id"], int)
     assert balance(client, a) == 7500
     assert balance(client, b) == 2500
@@ -94,7 +102,24 @@ def test_unknown_account(client):
     assert balance(client, a) == 1000
 
 
-@pytest.mark.parametrize("amount", [0, -5, 10.5, "100", True, None, 10_000_000_001])
+def test_malformed_or_huge_account_ids_never_reach_another_account(client):
+    for _ in range(10):
+        new_account(client)  # ids 1..10
+
+    for bad in ("1_0", "+10", "10.0", "abc"):
+        r = client.post(f"/accounts/{bad}/deposits", json={"amount": 100})
+        assert r.status_code == 404
+    assert balance(client, 10) == 0
+
+    too_big = 2**63  # larger than any SQLite integer
+    assert client.get(f"/accounts/{too_big}").status_code == 422
+    r = client.post(
+        "/transfers", json={"from_account_id": too_big, "to_account_id": 1, "amount": 1}
+    )
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("amount",[0, -5, 10.5, "100", True, None, 10_000_000_001])
 def test_invalid_amounts(client, amount):
     a = new_account(client, 1000)
     b = new_account(client)

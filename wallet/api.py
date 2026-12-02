@@ -15,6 +15,8 @@ from wallet import db, service
 MAX_ID = 2**63 - 1  # largest SQLite INTEGER
 Amount = Annotated[StrictInt, Field(ge=1, le=10_000_000_000)]  # paise
 AccountId = Annotated[StrictInt, Field(ge=1, le=MAX_ID)]
+# Routes use {account_id:int}, which only matches digits, so "1_0" or "+1"
+# get 404 instead of being read as another account.
 AccountIdPath = Annotated[int, Path(ge=1, le=MAX_ID)]
 IdempotencyKey = Annotated[str | None, Header(min_length=1, max_length=100)]
 
@@ -80,11 +82,11 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def create_account(conn: Conn):
         return service.create_account(conn)
 
-    @app.get("/accounts/{account_id}")
+    @app.get("/accounts/{account_id:int}")
     def get_account(account_id: AccountIdPath, conn: Conn):
         return service.get_account(conn, account_id)
 
-    @app.post("/accounts/{account_id}/deposits", status_code=201)
+    @app.post("/accounts/{account_id:int}/deposits", status_code=201)
     def deposit(
         account_id: AccountIdPath,
         body: DepositIn,
